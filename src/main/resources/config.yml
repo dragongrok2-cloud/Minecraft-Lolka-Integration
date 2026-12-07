@@ -14,7 +14,7 @@ lolka:
 
   # (Рекомендуется) URL вебхука канала.
   # Если указан — сообщения из Minecraft отправляются через вебхук
-  # (можно красиво показывать ник игрока вместо имени бота).
+  # с ником игрока и его аватаркой (головой из Minecraft).
   # Создать: ПКМ по каналу → Интеграции → Вебхуки → Новый вебхук
   webhook-url: ""
 
@@ -36,9 +36,27 @@ reactions:
   # Автоматически ставить реакцию на сообщения, отправленные из Minecraft
   enable-auto-react: true
 
-  # Эмодзи для реакции (можно unicode или custom: name:id)
+  # Эмодзи для реакции на сообщения из Minecraft
   # Примеры: "🐉", "❤️", "✨", "mc:123456789012345678"
   emoji: "🐉"
+
+  # Ставить реакцию и на сообщения, которые пришли из Lolka
+  react-to-incoming: true
+
+  # Эмодзи для реакции на входящие сообщения из Lolka
+  incoming-emoji: "✨"
+
+avatar:
+  # Показывать голову игрока Minecraft как аватар в вебхуке
+  enable: true
+
+  # Шаблон URL аватара. {name} = ник, {uuid} = UUID без дефисов
+  # Популярные сервисы:
+  #   https://mc-heads.net/avatar/{name}
+  #   https://mc-heads.net/avatar/{uuid}
+  #   https://crafatar.com/avatars/{uuid}?overlay=true
+  #   https://minotar.net/helm/{name}/100.png
+  url-template: "https://mc-heads.net/avatar/{uuid}"
 
 settings:
   # Как часто (в секундах) проверять новые сообщения в канале Lolka
