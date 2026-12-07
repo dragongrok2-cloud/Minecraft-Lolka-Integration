@@ -82,6 +82,49 @@ mvn clean package
 - Maven
 - Paper/Spigot API 1.20.4+
 
+## Публикация релизов (GitHub Actions)
+
+В репозитории уже настроен workflow `.github/workflows/publish.yml`.
+
+Он умеет публиковать плагин сразу на три площадки:
+
+- **GitHub Releases**
+- **Modrinth**
+- **CurseForge**
+
+### Как настроить (один раз)
+
+1. Создай проекты:
+   - [Modrinth](https://modrinth.com) → New Project → тип **Plugin**
+   - [CurseForge](https://www.curseforge.com) → Create Project → **Bukkit Plugins**
+
+2. Получи токены:
+   - Modrinth → Settings → API Tokens → Create Token (с правом `VERSION_CREATE`)
+   - CurseForge → [console.curseforge.com](https://console.curseforge.com) → API Tokens
+
+3. В настройках репозитория GitHub добавь:
+
+   **Secrets** (Settings → Secrets and variables → Actions → Secrets):
+   - `MODRINTH_TOKEN` — токен Modrinth
+   - `CURSEFORGE_TOKEN` — токен CurseForge
+
+   **Variables** (Settings → Secrets and variables → Actions → Variables):
+   - `MODRINTH_PROJECT_ID` — ID проекта на Modrinth (например `AbCdEfGh`)
+   - `CURSEFORGE_PROJECT_ID` — числовой ID проекта на CurseForge
+
+### Как выпускать новую версию
+
+**Вариант 1 — через GitHub Release (рекомендуется)**
+1. Перейди в Releases → Draft a new release
+2. Создай тег вида `v1.0.0`
+3. Напиши changelog
+4. Нажми **Publish release**
+5. Workflow сам соберёт плагин и опубликует его везде
+
+**Вариант 2 — вручную**
+1. Actions → Publish Plugin → Run workflow
+2. Укажи версию и тип (release / beta / alpha)
+
 ## Конфигурация
 
 | Параметр | Описание |
