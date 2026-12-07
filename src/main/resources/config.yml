@@ -1,0 +1,37 @@
+# ============================================
+#  Minecraft-Lolka-Integration — конфигурация
+#  Добрый дракон с седлом настраивает мост 🐉
+# ============================================
+
+lolka:
+  # Токен бота из Lolka Developer Portal
+  # https://lolka.app/developers/portal
+  bot-token: "ВСТАВЬ_ТОКЕН_СЮДА"
+
+  # ID текстового канала, куда слать сообщения из Minecraft
+  # и откуда читать сообщения для игрового чата
+  channel-id: "ВСТАВЬ_ID_КАНАЛА"
+
+  # Необязательно
+  # guild-id: ""
+
+messages:
+  # Префикс, который добавляется перед сообщением из Minecraft в Lolka
+  from-minecraft-prefix: "**[Minecraft]** "
+
+  # Префикс в игровом чате для сообщений из Lolka (§ — цветовые коды)
+  from-lolka-prefix: "§9[Lolka] §r"
+
+  # Игнорировать сообщения самого бота (чтобы не было эха)
+  ignore-bot-messages: true
+
+settings:
+  # Как часто (в секундах) проверять новые сообщения в канале Lolka
+  # Рекомендуется 2–5. Меньше — быстрее, но больше запросов.
+  poll-interval-seconds: 3
+
+  # Включить отправку сообщений из Minecraft в Lolka
+  enable-minecraft-to-lolka: true
+
+  # Включить получение сообщений из Lolka в Minecraft
+  enable-lolka-to-minecraft: true
