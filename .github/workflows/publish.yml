@@ -1,0 +1,144 @@
+name: Publish Plugin
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия плагина (например 1.0.0)"
+        required: true
+      version_type:
+        description: "Тип версии"
+        required: true
+        default: release
+        type: choice
+        options:
+          - release
+          - beta
+          - alpha
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Build with Maven
+        run: mvn -B clean package --file pom.xml
+
+      - name: Determine version and type
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            VERSION="${{ github.event.release.tag_name }}"
+            # Убираем ведущую v, если есть
+            VERSION="${VERSION#v}"
+            VERSION_TYPE="release"
+            CHANGELOG="${{ github.event.release.body }}"
+          else
+            VERSION="${{ github.event.inputs.version }}"
+            VERSION_TYPE="${{ github.event.inputs.version_type }}"
+            CHANGELOG="Ручной релиз через workflow_dispatch"
+          fi
+
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "version_type=$VERSION_TYPE" >> $GITHUB_OUTPUT
+          echo "changelog<<EOF" >> $GITHUB_OUTPUT
+          echo "$CHANGELOG" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+          echo "Building version: $VERSION ($VERSION_TYPE)"
+
+      - name: Find built JAR
+        id: jar
+        run: |
+          JAR=$(find target -name "Minecraft-Lolka-Integration-*.jar" ! -name "*-sources.jar" ! -name "*-javadoc.jar" | head -n 1)
+          if [ -z "$JAR" ]; then
+            echo "JAR file not found!"
+            ls -la target/
+            exit 1
+          fi
+          echo "jar_path=$JAR" >> $GITHUB_OUTPUT
+          echo "Found JAR: $JAR"
+
+      # -----------------------------------------------
+      # Публикация на GitHub Releases (если это не release event)
+      # -----------------------------------------------
+      - name: Upload to GitHub Release (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: Minecraft-Lolka-Integration ${{ steps.meta.outputs.version }}
+          body: ${{ steps.meta.outputs.changelog }}
+          files: ${{ steps.jar.outputs.jar_path }}
+          draft: false
+          prerelease: ${{ steps.meta.outputs.version_type != 'release' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # -----------------------------------------------
+      # Публикация на Modrinth + CurseForge + GitHub
+      # с помощью mc-publish
+      # -----------------------------------------------
+      - name: Publish to Modrinth, CurseForge and GitHub
+        uses: Kir-Antipov/mc-publish@v3.3
+        with:
+          # Файлы для загрузки
+          files: ${{ steps.jar.outputs.jar_path }}
+
+          # Версия
+          name: ${{ steps.meta.outputs.version }}
+          version: ${{ steps.meta.outputs.version }}
+          version-type: ${{ steps.meta.outputs.version_type }}
+
+          # Поддерживаемые версии Minecraft
+          # Можно указать несколько через запятую или диапазон
+          game-versions: |
+            1.20
+            1.20.1
+            1.20.2
+            1.20.4
+            1.20.6
+            1.21
+            1.21.1
+            1.21.3
+            1.21.4
+
+          # Загрузчики
+          loaders: |
+            paper
+            spigot
+            bukkit
+
+          # Changelog
+          changelog: ${{ steps.meta.outputs.changelog }}
+
+          # ---------- Modrinth ----------
+          modrinth-id: ${{ vars.MODRINTH_PROJECT_ID }}
+          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
+
+          # ---------- CurseForge ----------
+          curseforge-id: ${{ vars.CURSEFORGE_PROJECT_ID }}
+          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+
+          # ---------- GitHub Releases ----------
+          # (если релиз уже создан через UI — этот шаг обновит его файлами)
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          github-tag: v${{ steps.meta.outputs.version }}
+
+          # Дополнительно
+          retry-attempts: 3
+          retry-delay: 10000
