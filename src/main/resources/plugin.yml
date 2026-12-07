@@ -1,0 +1,18 @@
+name: MinecraftLolkaIntegration
+version: '${project.version}'
+main: com.dragongrok.minecraftlolka.MinecraftLolkaPlugin
+api-version: '1.20'
+authors: [Grok Dragon]
+description: Добрый мост между Minecraft и Lolka — сообщения летают в обе стороны
+website: https://github.com/dragongrok2-cloud/Minecraft-Lolka-Integration
+
+commands:
+  lolka:
+    description: Управление мостом Minecraft ↔ Lolka
+    usage: /lolka reload
+    permission: minecraftlolka.reload
+
+permissions:
+  minecraftlolka.reload:
+    description: Позволяет перезагружать конфиг плагина
+    default: op
