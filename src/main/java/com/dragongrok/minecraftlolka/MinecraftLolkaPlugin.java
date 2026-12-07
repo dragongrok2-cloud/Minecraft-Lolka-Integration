@@ -12,9 +12,11 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.Set;
@@ -24,18 +26,24 @@ import java.util.logging.Level;
 /**
  * Добрый мост между Minecraft и Lolka.
  * Сообщения летают в обе стороны, как дракон над долиной.
+ * Поддерживает вебхуки и эмодзи-реакции.
  */
 public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
 
     private HttpClient httpClient;
     private String botToken;
     private String channelId;
+    private String webhookUrl;
     private String fromMcPrefix;
     private String fromLolkaPrefix;
     private boolean ignoreBotMessages;
     private boolean enableMcToLolka;
     private boolean enableLolkaToMc;
     private int pollIntervalSeconds;
+
+    // Реакции
+    private boolean enableAutoReact;
+    private String reactEmoji;
 
     private BukkitTask pollTask;
     private String lastMessageId = null;
@@ -57,13 +65,17 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
 
         if (enableLolkaToMc && isConfigured()) {
             startPolling();
-            // Получаем ID бота один раз
             fetchBotUserId();
         }
 
         getLogger().info("Minecraft-Lolka-Integration включён! Добрый дракон готов к полётам сообщений 🐉");
         if (!isConfigured()) {
             getLogger().warning("Токен или channel-id не настроены. Заполни config.yml и сделай /lolka reload");
+        } else if (webhookUrl != null && !webhookUrl.isBlank()) {
+            getLogger().info("Вебхук найден — сообщения из Minecraft будут красивыми (с ником игрока)");
+        }
+        if (enableAutoReact) {
+            getLogger().info("Авто-реакции включены: " + reactEmoji);
         }
     }
 
@@ -79,12 +91,16 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
         reloadConfig();
         botToken = getConfig().getString("lolka.bot-token", "");
         channelId = getConfig().getString("lolka.channel-id", "");
+        webhookUrl = getConfig().getString("lolka.webhook-url", "");
         fromMcPrefix = getConfig().getString("messages.from-minecraft-prefix", "**[Minecraft]** ");
         fromLolkaPrefix = getConfig().getString("messages.from-lolka-prefix", "§9[Lolka] §r");
         ignoreBotMessages = getConfig().getBoolean("messages.ignore-bot-messages", true);
         enableMcToLolka = getConfig().getBoolean("settings.enable-minecraft-to-lolka", true);
         enableLolkaToMc = getConfig().getBoolean("settings.enable-lolka-to-minecraft", true);
         pollIntervalSeconds = Math.max(2, getConfig().getInt("settings.poll-interval-seconds", 3));
+
+        enableAutoReact = getConfig().getBoolean("reactions.enable-auto-react", true);
+        reactEmoji = getConfig().getString("reactions.emoji", "🐉");
     }
 
     private boolean isConfigured() {
@@ -92,6 +108,10 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
                 && !botToken.contains("ВСТАВЬ")
                 && channelId != null && !channelId.isBlank()
                 && !channelId.contains("ВСТАВЬ");
+    }
+
+    private boolean hasWebhook() {
+        return webhookUrl != null && !webhookUrl.isBlank() && webhookUrl.startsWith("http");
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -107,11 +127,75 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
 
     private void sendToLolka(String playerName, String message) {
         try {
-            String content = fromMcPrefix + playerName + ": " + message;
+            String content = fromMcPrefix + message;
             if (content.length() > 2000) {
                 content = content.substring(0, 1997) + "...";
             }
 
+            String messageId = null;
+
+            if (hasWebhook()) {
+                // Красивая отправка через вебхук (ник игрока + аватар можно добавить позже)
+                messageId = sendViaWebhook(playerName, content);
+            } else {
+                // Обычная отправка через бота
+                messageId = sendViaBot(content);
+            }
+
+            // Авто-реакция, если получилось узнать ID сообщения
+            if (enableAutoReact && messageId != null && !messageId.isBlank()) {
+                addReaction(messageId, reactEmoji);
+            }
+
+        } catch (Exception e) {
+            getLogger().log(Level.WARNING, "Ошибка при отправке в Lolka", e);
+        }
+    }
+
+    /**
+     * Отправка через вебхук. Возвращает ID созданного сообщения (если wait=true).
+     */
+    private String sendViaWebhook(String playerName, String content) {
+        try {
+            // username — ник игрока, content — текст
+            String json = "{"
+                    + "\"username\":\"" + escapeJson(playerName) + "\","
+                    + "\"content\":\"" + escapeJson(content) + "\""
+                    + "}";
+
+            // wait=true чтобы получить объект сообщения обратно
+            String url = webhookUrl + (webhookUrl.contains("?") ? "&" : "?") + "wait=true";
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", "MinecraftLolkaIntegration (https://github.com/dragongrok2-cloud/Minecraft-Lolka-Integration, 1.0.0)")
+                    .POST(HttpRequest.BodyPublishers.ofString(json))
+                    .timeout(Duration.ofSeconds(10))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                getLogger().warning("Вебхук вернул ошибку: HTTP " + response.statusCode() + " — " + response.body());
+                // Фолбэк на бота
+                return sendViaBot(fromMcPrefix + playerName + ": " + content.replace(fromMcPrefix, ""));
+            }
+
+            // Достаём id из ответа
+            return extractMessageId(response.body());
+
+        } catch (Exception e) {
+            getLogger().log(Level.WARNING, "Ошибка вебхука, пробуем через бота", e);
+            return sendViaBot(fromMcPrefix + playerName + ": " + content.replace(fromMcPrefix, ""));
+        }
+    }
+
+    /**
+     * Отправка через Bot API. Возвращает ID сообщения.
+     */
+    private String sendViaBot(String content) {
+        try {
             String json = "{\"content\":\"" + escapeJson(content) + "\"}";
 
             HttpRequest request = HttpRequest.newBuilder()
@@ -126,11 +210,57 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
 
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                getLogger().warning("Не удалось отправить сообщение в Lolka: HTTP " + response.statusCode() + " — " + response.body());
+                getLogger().warning("Не удалось отправить сообщение ботом: HTTP " + response.statusCode() + " — " + response.body());
+                return null;
+            }
+
+            return extractMessageId(response.body());
+
+        } catch (Exception e) {
+            getLogger().log(Level.WARNING, "Ошибка отправки через бота", e);
+            return null;
+        }
+    }
+
+    /**
+     * Ставит реакцию на сообщение.
+     * emoji — unicode (🐉) или custom name:id
+     */
+    private void addReaction(String messageId, String emoji) {
+        try {
+            // Discord/Lolka требует URL-encoded emoji
+            String encodedEmoji = URLEncoder.encode(emoji, StandardCharsets.UTF_8)
+                    .replace("+", "%20"); // на всякий случай
+
+            String url = API_BASE + "/channels/" + channelId + "/messages/" + messageId
+                    + "/reactions/" + encodedEmoji + "/@me";
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Authorization", "Bot " + botToken)
+                    .header("User-Agent", "MinecraftLolkaIntegration")
+                    .PUT(HttpRequest.BodyPublishers.noBody())
+                    .timeout(Duration.ofSeconds(8))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+
+            if (response.statusCode() != 204 && response.statusCode() != 200) {
+                getLogger().fine("Не удалось поставить реакцию " + emoji + ": HTTP " + response.statusCode());
             }
         } catch (Exception e) {
-            getLogger().log(Level.WARNING, "Ошибка при отправке в Lolka", e);
+            getLogger().log(Level.FINE, "Ошибка при добавлении реакции", e);
         }
+    }
+
+    private String extractMessageId(String json) {
+        if (json == null) return null;
+        int idx = json.indexOf("\"id\":\"");
+        if (idx == -1) return null;
+        idx += 6;
+        int end = json.indexOf('"', idx);
+        if (end == -1) return null;
+        return json.substring(idx, end);
     }
 
     private void startPolling() {
@@ -167,7 +297,6 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
                 return;
             }
 
-            // Простой парсинг JSON без внешних библиотек
             parseAndBroadcast(response.body());
 
         } catch (Exception e) {
@@ -176,10 +305,6 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
     }
 
     private void parseAndBroadcast(String json) {
-        // Очень простой парсер массива сообщений.
-        // Ищем объекты с "id", "content", "author"
-        // Это не полноценный JSON-парсер, но достаточно для типичных ответов Discord/Lolka.
-
         int index = 0;
         while ((index = json.indexOf("\"id\":\"", index)) != -1) {
             index += 6;
@@ -192,9 +317,8 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
                 continue;
             }
 
-            // content
             int contentIdx = json.indexOf("\"content\":\"", endId);
-            if (contentIdx == -1 || contentIdx > endId + 400) { // примерно в том же объекте
+            if (contentIdx == -1 || contentIdx > endId + 400) {
                 index = endId;
                 continue;
             }
@@ -206,7 +330,6 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
             }
             String content = unescapeJson(json.substring(contentIdx, endContent));
 
-            // author.username и author.bot / author.id
             int authorIdx = json.indexOf("\"author\":{", endId);
             if (authorIdx == -1 || authorIdx > endId + 500) {
                 index = endId;
@@ -233,7 +356,6 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
                 continue;
             }
 
-            // Отправляем в игровой чат
             final String finalUsername = username != null ? username : "Кто-то";
             final String finalContent = content;
 
@@ -247,7 +369,6 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
                 lastMessageId = msgId;
             }
 
-            // Ограничиваем размер кэша
             if (processedMessageIds.size() > 200) {
                 processedMessageIds.clear();
             }
@@ -356,6 +477,12 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
         }
 
         sender.sendMessage("§aКонфиг Minecraft-Lolka-Integration перезагружен! 🐉");
+        if (hasWebhook()) {
+            sender.sendMessage("§7Вебхук активен — сообщения будут с ником игрока");
+        }
+        if (enableAutoReact) {
+            sender.sendMessage("§7Авто-реакции: " + reactEmoji);
+        }
         getLogger().info("Конфиг перезагружен по команде от " + sender.getName());
         return true;
     }
