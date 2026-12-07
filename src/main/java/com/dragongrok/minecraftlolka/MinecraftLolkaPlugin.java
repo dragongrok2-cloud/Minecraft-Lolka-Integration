@@ -42,7 +42,7 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
     private String botUserId = null;
     private final Set<String> processedMessageIds = new HashSet<>();
 
-    private static final String API_BASE = "https://lolka.app/api/v10"; // Discord-compatible
+    private static final String API_BASE = "https://lolka.app/api/bot/v10"; // Discord-compatible Lolka API
 
     @Override
     public void onEnable() {
