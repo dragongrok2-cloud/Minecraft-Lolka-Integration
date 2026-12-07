@@ -20,13 +20,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.logging.Level;
 
 /**
  * Добрый мост между Minecraft и Lolka.
  * Сообщения летают в обе стороны, как дракон над долиной.
- * Поддерживает вебхуки и эмодзи-реакции.
+ * Поддерживает вебхуки с аватарками игроков и эмодзи-реакции в обе стороны.
  */
 public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
 
@@ -44,13 +45,19 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
     // Реакции
     private boolean enableAutoReact;
     private String reactEmoji;
+    private boolean reactToIncoming;
+    private String incomingEmoji;
+
+    // Аватарки
+    private boolean enableAvatar;
+    private String avatarUrlTemplate;
 
     private BukkitTask pollTask;
     private String lastMessageId = null;
     private String botUserId = null;
     private final Set<String> processedMessageIds = new HashSet<>();
 
-    private static final String API_BASE = "https://lolka.app/api/bot/v10"; // Discord-compatible Lolka API
+    private static final String API_BASE = "https://lolka.app/api/bot/v10";
 
     @Override
     public void onEnable() {
@@ -71,11 +78,16 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
         getLogger().info("Minecraft-Lolka-Integration включён! Добрый дракон готов к полётам сообщений 🐉");
         if (!isConfigured()) {
             getLogger().warning("Токен или channel-id не настроены. Заполни config.yml и сделай /lolka reload");
-        } else if (webhookUrl != null && !webhookUrl.isBlank()) {
-            getLogger().info("Вебхук найден — сообщения из Minecraft будут красивыми (с ником игрока)");
-        }
-        if (enableAutoReact) {
-            getLogger().info("Авто-реакции включены: " + reactEmoji);
+        } else {
+            if (hasWebhook()) {
+                getLogger().info("Вебхук найден — сообщения будут с ником и аватаркой игрока");
+            }
+            if (enableAutoReact) {
+                getLogger().info("Реакции на сообщения из Minecraft: " + reactEmoji);
+            }
+            if (reactToIncoming) {
+                getLogger().info("Реакции на сообщения из Lolka: " + incomingEmoji);
+            }
         }
     }
 
@@ -101,6 +113,11 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
 
         enableAutoReact = getConfig().getBoolean("reactions.enable-auto-react", true);
         reactEmoji = getConfig().getString("reactions.emoji", "🐉");
+        reactToIncoming = getConfig().getBoolean("reactions.react-to-incoming", true);
+        incomingEmoji = getConfig().getString("reactions.incoming-emoji", "✨");
+
+        enableAvatar = getConfig().getBoolean("avatar.enable", true);
+        avatarUrlTemplate = getConfig().getString("avatar.url-template", "https://mc-heads.net/avatar/{uuid}");
     }
 
     private boolean isConfigured() {
@@ -121,12 +138,15 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
         Player player = event.getPlayer();
         String message = event.getMessage();
 
-        // Отправляем асинхронно, чтобы не блокировать чат
-        CompletableFuture.runAsync(() -> sendToLolka(player.getName(), message));
+        // Передаём игрока целиком, чтобы иметь UUID для аватарки
+        CompletableFuture.runAsync(() -> sendToLolka(player, message));
     }
 
-    private void sendToLolka(String playerName, String message) {
+    private void sendToLolka(Player player, String message) {
         try {
+            String playerName = player.getName();
+            UUID uuid = player.getUniqueId();
+
             String content = fromMcPrefix + message;
             if (content.length() > 2000) {
                 content = content.substring(0, 1997) + "...";
@@ -135,14 +155,12 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
             String messageId = null;
 
             if (hasWebhook()) {
-                // Красивая отправка через вебхук (ник игрока + аватар можно добавить позже)
-                messageId = sendViaWebhook(playerName, content);
+                messageId = sendViaWebhook(playerName, uuid, content);
             } else {
-                // Обычная отправка через бота
-                messageId = sendViaBot(content);
+                // Без вебхука добавляем ник в текст
+                messageId = sendViaBot(fromMcPrefix + playerName + ": " + message);
             }
 
-            // Авто-реакция, если получилось узнать ID сообщения
             if (enableAutoReact && messageId != null && !messageId.isBlank()) {
                 addReaction(messageId, reactEmoji);
             }
@@ -153,24 +171,31 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
     }
 
     /**
-     * Отправка через вебхук. Возвращает ID созданного сообщения (если wait=true).
+     * Отправка через вебхук с ником и (опционально) аватаркой игрока.
      */
-    private String sendViaWebhook(String playerName, String content) {
+    private String sendViaWebhook(String playerName, UUID uuid, String content) {
         try {
-            // username — ник игрока, content — текст
-            String json = "{"
-                    + "\"username\":\"" + escapeJson(playerName) + "\","
-                    + "\"content\":\"" + escapeJson(content) + "\""
-                    + "}";
+            StringBuilder json = new StringBuilder();
+            json.append("{");
+            json.append("\"username\":\"").append(escapeJson(playerName)).append("\",");
 
-            // wait=true чтобы получить объект сообщения обратно
+            if (enableAvatar && avatarUrlTemplate != null && !avatarUrlTemplate.isBlank()) {
+                String avatarUrl = avatarUrlTemplate
+                        .replace("{name}", playerName)
+                        .replace("{uuid}", uuid.toString().replace("-", ""));
+                json.append("\"avatar_url\":\"").append(escapeJson(avatarUrl)).append("\",");
+            }
+
+            json.append("\"content\":\"").append(escapeJson(content)).append("\"");
+            json.append("}");
+
             String url = webhookUrl + (webhookUrl.contains("?") ? "&" : "?") + "wait=true";
 
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .header("Content-Type", "application/json")
                     .header("User-Agent", "MinecraftLolkaIntegration (https://github.com/dragongrok2-cloud/Minecraft-Lolka-Integration, 1.0.0)")
-                    .POST(HttpRequest.BodyPublishers.ofString(json))
+                    .POST(HttpRequest.BodyPublishers.ofString(json.toString()))
                     .timeout(Duration.ofSeconds(10))
                     .build();
 
@@ -178,11 +203,9 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
 
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 getLogger().warning("Вебхук вернул ошибку: HTTP " + response.statusCode() + " — " + response.body());
-                // Фолбэк на бота
                 return sendViaBot(fromMcPrefix + playerName + ": " + content.replace(fromMcPrefix, ""));
             }
 
-            // Достаём id из ответа
             return extractMessageId(response.body());
 
         } catch (Exception e) {
@@ -191,11 +214,11 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
         }
     }
 
-    /**
-     * Отправка через Bot API. Возвращает ID сообщения.
-     */
     private String sendViaBot(String content) {
         try {
+            if (content.length() > 2000) {
+                content = content.substring(0, 1997) + "...";
+            }
             String json = "{\"content\":\"" + escapeJson(content) + "\"}";
 
             HttpRequest request = HttpRequest.newBuilder()
@@ -222,15 +245,10 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
         }
     }
 
-    /**
-     * Ставит реакцию на сообщение.
-     * emoji — unicode (🐉) или custom name:id
-     */
     private void addReaction(String messageId, String emoji) {
         try {
-            // Discord/Lolka требует URL-encoded emoji
             String encodedEmoji = URLEncoder.encode(emoji, StandardCharsets.UTF_8)
-                    .replace("+", "%20"); // на всякий случай
+                    .replace("+", "%20");
 
             String url = API_BASE + "/channels/" + channelId + "/messages/" + messageId
                     + "/reactions/" + encodedEmoji + "/@me";
@@ -267,7 +285,6 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
         if (pollTask != null) {
             pollTask.cancel();
         }
-
         pollTask = Bukkit.getScheduler().runTaskTimerAsynchronously(this, this::pollMessages, 40L, pollIntervalSeconds * 20L);
     }
 
@@ -358,6 +375,11 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
 
             final String finalUsername = username != null ? username : "Кто-то";
             final String finalContent = content;
+
+            // Реакция на входящее сообщение из Lolka
+            if (reactToIncoming) {
+                addReaction(msgId, incomingEmoji);
+            }
 
             Bukkit.getScheduler().runTask(this, () -> {
                 String chatMsg = fromLolkaPrefix + finalUsername + ": " + finalContent;
@@ -478,10 +500,13 @@ public class MinecraftLolkaPlugin extends JavaPlugin implements Listener {
 
         sender.sendMessage("§aКонфиг Minecraft-Lolka-Integration перезагружен! 🐉");
         if (hasWebhook()) {
-            sender.sendMessage("§7Вебхук активен — сообщения будут с ником игрока");
+            sender.sendMessage("§7Вебхук + аватарки игроков активны");
         }
         if (enableAutoReact) {
-            sender.sendMessage("§7Авто-реакции: " + reactEmoji);
+            sender.sendMessage("§7Реакции на Minecraft: " + reactEmoji);
+        }
+        if (reactToIncoming) {
+            sender.sendMessage("§7Реакции на Lolka: " + incomingEmoji);
         }
         getLogger().info("Конфиг перезагружен по команде от " + sender.getName());
         return true;
